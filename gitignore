@@ -1,0 +1,9 @@
+.env
+node_modules/
+dist/
+build/
+midia/
+.vscode/
+.idea/
+*.log
+*.exe
