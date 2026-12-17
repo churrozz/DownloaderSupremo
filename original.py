@@ -97,6 +97,15 @@ def _build_cookiesfrombrowser():
     return ('chrome', None, None, None)
 
 
+def _is_browser_cookie_error(error: Exception) -> bool:
+    """Identifica falhas ao localizar/ler cookies do navegador."""
+    message = strip_ansi(str(error)).lower()
+    return 'cookie' in message and any(
+        phrase in message
+        for phrase in ('could not find', 'unable to', 'failed to', 'database')
+    )
+
+
 # ---------------------------------------------------------------------------
 # CONSTRUÇÃO DAS OPÇÕES DO YT-DLP
 # ---------------------------------------------------------------------------
@@ -311,6 +320,18 @@ def _thread_download(ui: dict):
         with yt_dlp.YoutubeDL(opts) as ydl:
             ydl.download([url])
 
+    except yt_dlp.utils.DownloadError as e:
+        # Cookies são opcionais para vídeos públicos. Uma base ausente ou
+        # bloqueada pelo navegador não deve impedir a tentativa sem autenticação.
+        if not opts.get('cookiesfrombrowser') or not _is_browser_cookie_error(e):
+            raise
+        opts.pop('cookiesfrombrowser', None)
+        root.after(0, lambda: progress_label.config(
+            text="Cookies do navegador indisponíveis; tentando sem cookies..."
+        ))
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            ydl.download([url])
+
         root.after(0, lambda: messagebox.showinfo(
             "Sucesso",
             "Download e processamento concluídos!\n"
@@ -327,7 +348,7 @@ def _thread_download(ui: dict):
             "• Verifique se a URL é válida\n"
             "• Atualize o yt-dlp: pip install -U yt-dlp\n"
             "• Instale o Deno (runtime JS): winget install DenoLand.Deno\n"
-            "• Abra o Opera GX, acesse o YouTube, feche o browser e tente novamente"
+            "• Para vídeos privados ou com restrição de idade, faça login no navegador"
         ))
     except Exception as e:
         erro = str(e)
