@@ -150,6 +150,8 @@ def build_ydl_opts(
     video_quality: str,
     audio_quality: str,
     progress_hook,
+    postprocessor_hook=None,
+    video_encoder_args: list[str] | None = None,
 ) -> dict:
     """
     Monta o dicionário de opções para o yt_dlp.YoutubeDL.
@@ -187,8 +189,10 @@ def build_ydl_opts(
 
     # --- Pós-processamento (compatibilidade Adobe) ---
     # H.264 + AAC + yuv420p + faststart = funciona no Premiere e After Effects
+    if video_encoder_args is None:
+        video_encoder_args = get_video_encoder_args()
     ffmpeg_video_args = [
-        *get_video_encoder_args(),
+        *video_encoder_args,
         '-pix_fmt', 'yuv420p',  # obrigatório para Adobe
         '-movflags', '+faststart',
         '-c:a', 'aac',
@@ -253,6 +257,9 @@ def build_ydl_opts(
         'postprocessor_args': postprocessor_args,
     }
 
+    if postprocessor_hook is not None:
+        opts['postprocessor_hooks'] = [postprocessor_hook]
+
     if opts.get('merge_output_format') is None:
         opts.pop('merge_output_format', None)
 
@@ -278,6 +285,7 @@ def _thread_download(ui: dict):
     progress_label     = ui['progress_label']
     progress_bar       = ui['progress_bar']
     conversion_bar     = ui['conversion_bar']
+    encoder_label      = ui['encoder_label']
     btn_baixar         = ui['btn_baixar']
 
     # --- Validação ---
@@ -299,6 +307,17 @@ def _thread_download(ui: dict):
     download_choice = download_var.get()
     video_quality   = video_quality_entry.get().strip()
     audio_quality   = audio_quality_entry.get().strip()
+    video_encoder_args = get_video_encoder_args() if download_choice != '2' else []
+    encoder_name = video_encoder_args[1] if video_encoder_args else None
+    using_gpu_encoder = encoder_name in {'h264_nvenc', 'h264_amf', 'h264_qsv'}
+
+    if download_choice == '2':
+        encoder_text = 'Codificação de vídeo: não aplicável (áudio)'
+    elif using_gpu_encoder:
+        encoder_text = f'Codificação de vídeo: GPU selecionada ({encoder_name})'
+    else:
+        encoder_text = 'Codificação de vídeo: CPU (libx264)'
+    root.after(0, lambda t=encoder_text: encoder_label.config(text=t))
 
     # --- Preparar UI ---
     root.after(0, lambda: progress_label.config(text="Iniciando conexões..."))
@@ -337,6 +356,22 @@ def _thread_download(ui: dict):
             root.after(0, lambda: conversion_bar.config(mode='indeterminate'))
             root.after(0, lambda: conversion_bar.start(10))
 
+    def postprocessor_hook(d: dict):
+        if download_choice == '2':
+            return
+        if d.get('status') == 'started':
+            if using_gpu_encoder:
+                text = f'Codificando com GPU ({encoder_name})...'
+            else:
+                text = 'Codificando com CPU (libx264)...'
+            root.after(0, lambda t=text: encoder_label.config(text=t))
+        elif d.get('status') == 'finished':
+            if using_gpu_encoder:
+                text = f'Codificação concluída com encoder GPU: {encoder_name}'
+            else:
+                text = 'Codificação concluída com encoder CPU: libx264'
+            root.after(0, lambda t=text: encoder_label.config(text=t))
+
     # --- Download ---
     opts = build_ydl_opts(
         download_path=download_path,
@@ -345,6 +380,8 @@ def _thread_download(ui: dict):
         video_quality=video_quality,
         audio_quality=audio_quality,
         progress_hook=progress_hook,
+        postprocessor_hook=postprocessor_hook,
+        video_encoder_args=video_encoder_args or None,
     )
 
     try:
@@ -352,6 +389,10 @@ def _thread_download(ui: dict):
             ydl.download([url])
 
     except yt_dlp.utils.DownloadError as e:
+        if using_gpu_encoder:
+            root.after(0, lambda: encoder_label.config(
+                text=f'Falha ao usar GPU ({encoder_name}); codificação não confirmada.'
+            ))
         # Cookies são opcionais para vídeos públicos. Uma base ausente ou
         # bloqueada pelo navegador não deve impedir a tentativa sem autenticação.
         if not opts.get('cookiesfrombrowser') or not _is_browser_cookie_error(e):
@@ -456,6 +497,9 @@ def build_ui() -> tk.Tk:
     progress_label = tk.Label(main_frame, text="Aguardando...", fg="gray")
     progress_label.pack()
 
+    encoder_label = tk.Label(main_frame, text="Codificação de vídeo: aguardando", fg="gray")
+    encoder_label.pack(pady=(2, 6))
+
     progress_bar   = ttk.Progressbar(main_frame, orient="horizontal", length=350, mode="determinate")
     conversion_bar = ttk.Progressbar(main_frame, orient="horizontal", length=350, mode="indeterminate")
 
@@ -470,6 +514,7 @@ def build_ui() -> tk.Tk:
         'progress_label':     progress_label,
         'progress_bar':       progress_bar,
         'conversion_bar':     conversion_bar,
+        'encoder_label':      encoder_label,
         'btn_baixar':         None,
     }
 
