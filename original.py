@@ -50,6 +50,39 @@ def check_ffmpeg() -> bool:
     return shutil.which('ffmpeg') is not None
 
 
+def get_video_encoder_args() -> list[str]:
+    """Escolhe um encoder H.264 de GPU disponível no FFmpeg.
+
+    A presença do encoder no build não garante que o driver/dispositivo esteja
+    utilizável; por isso a escolha é baseada no FFmpeg instalado, em ordem de
+    preferência NVIDIA, AMD e Intel. Builds sem suporte a hardware usam x264.
+    """
+    try:
+        result = subprocess.run(
+            ['ffmpeg', '-hide_banner', '-encoders'],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        encoders = result.stdout + result.stderr
+    except (OSError, subprocess.SubprocessError):
+        encoders = ''
+
+    available = {
+        name for name in ('h264_nvenc', 'h264_amf', 'h264_qsv')
+        if re.search(rf'\b{re.escape(name)}\b', encoders)
+    }
+
+    if 'h264_nvenc' in available:
+        return ['-c:v', 'h264_nvenc', '-preset', 'p5', '-cq', '18', '-b:v', '0']
+    if 'h264_amf' in available:
+        return ['-c:v', 'h264_amf', '-quality', 'quality', '-qp_i', '18', '-qp_p', '20']
+    if 'h264_qsv' in available:
+        return ['-c:v', 'h264_qsv', '-preset', 'medium', '-global_quality', '18']
+    return ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18']
+
+
 def warn_missing_deps():
     """Alerta o usuário sobre dependências ausentes na inicialização."""
     msgs = []
@@ -155,9 +188,7 @@ def build_ydl_opts(
     # --- Pós-processamento (compatibilidade Adobe) ---
     # H.264 + AAC + yuv420p + faststart = funciona no Premiere e After Effects
     ffmpeg_video_args = [
-        '-c:v', 'libx264',
-        '-preset', 'veryfast',
-        '-crf', '18',           # CRF 18 ≈ quase sem perdas visíveis
+        *get_video_encoder_args(),
         '-pix_fmt', 'yuv420p',  # obrigatório para Adobe
         '-movflags', '+faststart',
         '-c:a', 'aac',
